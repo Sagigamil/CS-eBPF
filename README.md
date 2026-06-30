@@ -3,6 +3,11 @@
 Small BCC/eBPF exercise implementation that uses kprobes, not `attach_raw_socket`,
 to observe IPv4 TCP traffic and print HTTP JSON responses.
 
+## Files
+
+- `tcp_http_trace.py` loads the eBPF program, attaches kprobes, and prints events.
+- `tcp_http_trace.bpf.c` contains the eBPF C program compiled by BCC at runtime.
+
 ## Milestones
 
 1. Trace outgoing TCP payloads with `tcp_sendmsg`.

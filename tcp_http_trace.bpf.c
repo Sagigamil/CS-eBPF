@@ -1,0 +1,157 @@
+#include <uapi/linux/ptrace.h>
+#include <net/sock.h>
+#include <linux/socket.h>
+#include <linux/uio.h>
+#include <bcc/proto.h>
+
+#define MAX_DATA __MAX_DATA__
+#define DIR_OUT 1
+#define DIR_IN 2
+
+struct active_t {
+    struct sock *sk;
+    struct msghdr *msg;
+};
+
+struct event_t {
+    u64 ts_ns;
+    u32 pid;
+    u32 saddr;
+    u32 daddr;
+    u16 lport;
+    u16 dport;
+    u8 direction;
+    u32 data_len;
+    u32 copied;
+    char task[TASK_COMM_LEN];
+    char data[MAX_DATA];
+};
+
+BPF_HASH(active_recv, u64, struct active_t);
+BPF_PERCPU_ARRAY(event_heap, struct event_t, 1);
+BPF_PERF_OUTPUT(events);
+
+/* Read IPv4 socket addresses/ports into the event and apply the port filter. */
+static int read_sock_tuple(struct sock *sk, struct event_t *event)
+{
+    u16 family = 0;
+    u16 dport_net = 0;
+
+    bpf_probe_read_kernel(&family, sizeof(family), &sk->__sk_common.skc_family);
+    if (family != AF_INET) {
+        return 0;
+    }
+
+    bpf_probe_read_kernel(&event->saddr, sizeof(event->saddr),
+        &sk->__sk_common.skc_rcv_saddr);
+    bpf_probe_read_kernel(&event->daddr, sizeof(event->daddr),
+        &sk->__sk_common.skc_daddr);
+    bpf_probe_read_kernel(&event->lport, sizeof(event->lport),
+        &sk->__sk_common.skc_num);
+    bpf_probe_read_kernel(&dport_net, sizeof(dport_net),
+        &sk->__sk_common.skc_dport);
+    event->dport = ntohs(dport_net);
+
+    __PORT_FILTER__
+    return 1;
+}
+
+/* Return the user-space buffer backing the msghdr for supported iov_iter types. */
+static void *iov_base_from_msg(struct msghdr *msg, size_t copied)
+{
+    void *base = 0;
+    u8 iter_type = 0;
+    struct iovec *iov = 0;
+    size_t iov_len = 0;
+
+    bpf_probe_read_kernel(&iter_type, sizeof(iter_type),
+        &msg->msg_iter.__ITER_TYPE_FIELD__);
+
+    if (iter_type == ITER_IOVEC) {
+        bpf_probe_read_kernel(&iov, sizeof(iov), &msg->msg_iter.iov);
+        if (iov == 0) {
+            return 0;
+        }
+        bpf_probe_read_kernel(&base, sizeof(base), &iov->iov_base);
+        bpf_probe_read_kernel(&iov_len, sizeof(iov_len), &iov->iov_len);
+        if (copied > iov_len) {
+            copied = iov_len;
+        }
+        return base;
+    }
+
+__ITER_UBUF_CASE__
+
+    return 0;
+}
+
+/* Build and submit one perf event containing socket metadata and payload bytes. */
+static int submit_event(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg,
+    int copied, u8 direction)
+{
+    if (copied <= 0) {
+        return 0;
+    }
+
+    u32 zero = 0;
+    struct event_t *event = event_heap.lookup(&zero);
+    if (event == 0) {
+        return 0;
+    }
+
+    if (!read_sock_tuple(sk, event)) {
+        return 0;
+    }
+
+    size_t read_len = copied;
+    if (read_len > MAX_DATA) {
+        read_len = MAX_DATA;
+    }
+
+    void *base = iov_base_from_msg(msg, read_len);
+    if (base == 0) {
+        return 0;
+    }
+
+    event->ts_ns = bpf_ktime_get_ns();
+    event->pid = bpf_get_current_pid_tgid() >> 32;
+    event->direction = direction;
+    event->copied = copied;
+    event->data_len = read_len;
+    bpf_get_current_comm(&event->task, sizeof(event->task));
+    bpf_probe_read_user(event->data, read_len, base);
+    events.perf_submit(ctx, event, sizeof(*event));
+    return 0;
+}
+
+/* Capture outgoing TCP payload from tcp_sendmsg. */
+int trace_tcp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg, size_t size)
+{
+    return submit_event(ctx, sk, msg, (int)size, DIR_OUT);
+}
+
+/* Store tcp_recvmsg arguments so the return probe can inspect copied bytes. */
+int trace_tcp_recvmsg_entry(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg)
+{
+    u64 pid_tgid = bpf_get_current_pid_tgid();
+    struct active_t active = {};
+    active.sk = sk;
+    active.msg = msg;
+    active_recv.update(&pid_tgid, &active);
+    return 0;
+}
+
+/* Capture incoming TCP payload after tcp_recvmsg has copied it to user space. */
+int trace_tcp_recvmsg_return(struct pt_regs *ctx)
+{
+    u64 pid_tgid = bpf_get_current_pid_tgid();
+    struct active_t *active = active_recv.lookup(&pid_tgid);
+    if (active == 0) {
+        return 0;
+    }
+
+    int copied = PT_REGS_RC(ctx);
+    submit_event(ctx, active->sk, active->msg, copied, DIR_IN);
+    active_recv.delete(&pid_tgid);
+    return 0;
+}
