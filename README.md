@@ -1,0 +1,39 @@
+# eBPF TCP HTTP Trace
+
+Small BCC/eBPF exercise implementation that uses kprobes, not `attach_raw_socket`,
+to observe IPv4 TCP traffic and print HTTP JSON responses.
+
+## Milestones
+
+1. Trace outgoing TCP payloads with `tcp_sendmsg`.
+2. Trace incoming TCP payloads with `tcp_recvmsg` / kretprobe.
+3. Print client/server IPs and ports.
+4. Reassemble captured HTTP response chunks in user space and print JSON bodies.
+
+## Run
+
+```bash
+sudo python3 tcp_http_trace.py
+```
+
+In another shell:
+
+```bash
+curl http://jsonplaceholder.typicode.com/todos/1
+```
+
+Useful flags:
+
+```bash
+sudo python3 tcp_http_trace.py --show-payload
+sudo python3 tcp_http_trace.py --port 0
+```
+
+## Current Scope
+
+- IPv4 only.
+- Plain HTTP only; HTTPS payload is encrypted before TCP, so kprobes at this
+  layer cannot parse JSON from TLS traffic.
+- Captures up to 4096 bytes per TCP send/receive call. Larger HTTP responses
+  are assembled from multiple receive events when the application reads them in
+  chunks.
