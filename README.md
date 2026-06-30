@@ -57,6 +57,13 @@ It reads the socket tuple from `struct sock`, including source IP, destination
 IP, source port, and destination port. It then copies a bounded amount of user
 payload from the message buffer and submits an event to userspace.
 
+The payload pointer is found through `struct msghdr.msg_iter`. `msg_iter` is a
+kernel `iov_iter`, which is an abstraction over different buffer layouts.
+`ITER_IOVEC` means the iterator points to a userspace `struct iovec`; that
+`iovec` contains the actual payload pointer (`iov_base`) and buffer length
+(`iov_len`). On newer kernels, `ITER_UBUF` can represent a single userspace
+buffer directly.
+
 ### Incoming Traffic
 
 Receiving is split into two probes:

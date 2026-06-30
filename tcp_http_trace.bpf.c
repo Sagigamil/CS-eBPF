@@ -71,8 +71,20 @@ static int read_sock_tuple(struct sock *sk, struct event_t *event)
 /* Return the user-space buffer backing the msghdr for supported iov_iter types.
  *
  * tcp_sendmsg/tcp_recvmsg receive data through struct msghdr. The payload bytes
- * are behind msg_iter, whose layout differs by kernel version. Python patches
- * __ITER_TYPE_FIELD__ and __ITER_UBUF_CASE__ before BCC compiles this file.
+ * are described by msg_iter, a kernel "iterator" abstraction that can point to
+ * different kinds of backing storage.
+ *
+ * ITER_IOVEC means msg_iter.iov points to a userspace struct iovec. That iovec
+ * contains iov_base, the userspace payload pointer we can copy from, and
+ * iov_len, the length of that userspace buffer.
+ *
+ * Some newer kernels may use ITER_UBUF for a single userspace buffer directly
+ * stored in msg_iter.ubuf. Python patches __ITER_UBUF_CASE__ only when this
+ * field exists on the running kernel.
+ *
+ * The field that stores the iterator type was renamed across kernel versions,
+ * so Python patches __ITER_TYPE_FIELD__ to either "iter_type" or "type" before
+ * BCC compiles this file.
  */
 static void *iov_base_from_msg(struct msghdr *msg, size_t copied)
 {
@@ -84,6 +96,7 @@ static void *iov_base_from_msg(struct msghdr *msg, size_t copied)
     bpf_probe_read_kernel(&iter_type, sizeof(iter_type),
         &msg->msg_iter.__ITER_TYPE_FIELD__);
 
+    /* Common path: payload is described by a userspace iovec. */
     if (iter_type == ITER_IOVEC) {
         bpf_probe_read_kernel(&iov, sizeof(iov), &msg->msg_iter.iov);
         if (iov == 0) {
@@ -91,6 +104,7 @@ static void *iov_base_from_msg(struct msghdr *msg, size_t copied)
         }
         bpf_probe_read_kernel(&base, sizeof(base), &iov->iov_base);
         bpf_probe_read_kernel(&iov_len, sizeof(iov_len), &iov->iov_len);
+        /* Do not read beyond the first iovec segment we found. */
         if (copied > iov_len) {
             copied = iov_len;
         }

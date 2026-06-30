@@ -181,15 +181,18 @@ def build_bpf_text(port, pid):
     text = text.replace("__MAX_DATA__", str(MAX_DATA))
     text = text.replace("__MAX_CHUNKS__", str(MAX_CHUNKS))
 
-    # Linux renamed this field across kernel versions. BCC can inspect the
+    # msg_iter is a kernel iov_iter. It has a field that tells us which backing
+    # storage type is used, for example ITER_IOVEC for a userspace struct iovec.
+    # Linux renamed that field across kernel versions. BCC can inspect the
     # running kernel's struct layout, so the same script works on both names.
     if BPF.kernel_struct_has_field(b"iov_iter", b"iter_type") == 1:
         text = text.replace("__ITER_TYPE_FIELD__", "iter_type")
     else:
         text = text.replace("__ITER_TYPE_FIELD__", "type")
 
-    # Newer kernels can store a single user buffer directly in iov_iter.ubuf.
-    # Older kernels do not have that field, so we remove this branch then.
+    # Newer kernels can store a single userspace buffer directly in
+    # iov_iter.ubuf, represented by ITER_UBUF. Older kernels do not have that
+    # field, so we remove this branch before compiling the eBPF program.
     if BPF.kernel_struct_has_field(b"iov_iter", b"ubuf") == 1:
         text = text.replace(
             "__ITER_UBUF_CASE__",
