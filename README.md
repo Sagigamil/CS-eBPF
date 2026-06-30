@@ -32,6 +32,7 @@ Useful flags:
 ```bash
 sudo python3 tcp_http_trace.py --show-payload
 sudo python3 tcp_http_trace.py --port 0
+sudo python3 tcp_http_trace.py --pid <pid>
 ```
 
 ## Current Scope
@@ -39,6 +40,8 @@ sudo python3 tcp_http_trace.py --port 0
 - IPv4 only.
 - Plain HTTP only; HTTPS payload is encrypted before TCP, so kprobes at this
   layer cannot parse JSON from TLS traffic.
+- Parses JSON bodies from HTTP responses that use `Content-Length` or
+  `Transfer-Encoding: chunked`.
 - Captures up to 4096 bytes per event and up to 16 chunks per TCP send/receive
   call, so one large call can capture up to 64KB. Larger HTTP responses are also
   assembled from multiple receive calls in user space.

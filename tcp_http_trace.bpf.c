@@ -117,6 +117,9 @@ static int submit_event(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
         return 0;
     }
 
+    u32 pid = bpf_get_current_pid_tgid() >> 32;
+    __PID_FILTER__
+
     u32 zero = 0;
     struct event_t *event = event_heap.lookup(&zero);
     if (event == 0) {
@@ -151,7 +154,7 @@ static int submit_event(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
         }
 
         event->ts_ns = bpf_ktime_get_ns();
-        event->pid = bpf_get_current_pid_tgid() >> 32;
+        event->pid = pid;
         event->direction = direction;
         event->offset = offset;
         event->copied = copied;

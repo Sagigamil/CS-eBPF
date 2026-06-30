@@ -83,7 +83,8 @@ def extract_json_from_http(buffer):
 
     TCP is a stream, so one recv event may contain only part of an HTTP response.
     The caller appends chunks into a per-connection buffer and calls this until
-    the headers and the Content-Length body are both present.
+    the headers and the body are both present. It supports normal Content-Length
+    responses and Transfer-Encoding: chunked responses.
     """
 
     marker = b"\r\n\r\n"
@@ -93,15 +94,25 @@ def extract_json_from_http(buffer):
         return None, buffer
 
     headers = buffer[:header_end].decode("iso-8859-1", "replace")
+    header_map = parse_http_headers(headers)
     body = buffer[header_end + len(marker):]
 
-    match = re.search(r"(?im)^content-length:\s*(\d+)\s*$", headers)
-    if match:
-        expected = int(match.group(1))
-        if len(body) < expected:
-            # Body is incomplete. Keep buffering until Content-Length is met.
+    if "chunked" in header_map.get("transfer-encoding", "").lower():
+        decoded, complete = decode_chunked_body(body)
+        if not complete:
             return None, buffer
-        body = body[:expected]
+        body = decoded
+    else:
+        content_length = header_map.get("content-length")
+        if content_length is not None:
+            try:
+                expected = int(content_length)
+            except ValueError:
+                return None, buffer
+            if len(body) < expected:
+                # Body is incomplete. Keep buffering until Content-Length is met.
+                return None, buffer
+            body = body[:expected]
 
     stripped = body.strip()
     if not stripped:
@@ -117,12 +128,53 @@ def extract_json_from_http(buffer):
     return json.dumps(parsed, indent=2, sort_keys=True), b""
 
 
-def build_bpf_text(port):
+def parse_http_headers(headers):
+    """Return lower-case HTTP header names mapped to their latest value."""
+
+    parsed = {}
+    for line in headers.splitlines()[1:]:
+        if ":" not in line:
+            continue
+        name, value = line.split(":", 1)
+        parsed[name.strip().lower()] = value.strip()
+    return parsed
+
+
+def decode_chunked_body(body):
+    """Decode an HTTP chunked body if the terminating zero chunk has arrived."""
+
+    decoded = bytearray()
+    pos = 0
+
+    while True:
+        line_end = body.find(b"\r\n", pos)
+        if line_end == -1:
+            return None, False
+
+        size_line = body[pos:line_end].split(b";", 1)[0].strip()
+        try:
+            chunk_size = int(size_line, 16)
+        except ValueError:
+            return None, False
+
+        chunk_start = line_end + 2
+        chunk_end = chunk_start + chunk_size
+        if len(body) < chunk_end + 2:
+            return None, False
+
+        if chunk_size == 0:
+            return bytes(decoded), True
+
+        decoded.extend(body[chunk_start:chunk_end])
+        pos = chunk_end + 2
+
+
+def build_bpf_text(port, pid):
     """Load the eBPF C source and patch kernel/version-specific placeholders.
 
     BCC compiles C at runtime. Before compilation, Python replaces a few tokens:
     MAX_DATA/MAX_CHUNKS, the right iov_iter field name for this kernel, optional
-    ITER_UBUF support, and the selected TCP port filter.
+    ITER_UBUF support, and the selected TCP port/PID filters.
     """
 
     text = BPF_SOURCE_PATH.read_text()
@@ -159,6 +211,11 @@ def build_bpf_text(port):
         )
     else:
         text = text.replace("__PORT_FILTER__", "")
+
+    if pid:
+        text = text.replace("__PID_FILTER__", "if (pid != %d) { return 0; }" % pid)
+    else:
+        text = text.replace("__PID_FILTER__", "")
     return text
 
 
@@ -172,11 +229,12 @@ def main():
 
     parser = argparse.ArgumentParser(description="Trace TCP HTTP traffic using eBPF kprobes")
     parser.add_argument("-p", "--port", type=int, default=80, help="TCP port to trace; use 0 for all ports")
+    parser.add_argument("--pid", type=int, help="trace only this process ID")
     parser.add_argument("--show-payload", action="store_true", help="print captured payload chunks")
     parser.add_argument("--ebpf", action="store_true", help="print generated eBPF C and exit")
     args = parser.parse_args()
 
-    bpf_text = build_bpf_text(args.port)
+    bpf_text = build_bpf_text(args.port, args.pid)
     if args.ebpf:
         print(bpf_text)
         return
@@ -197,8 +255,13 @@ def main():
     # Keyed by process and 4-tuple so partial TCP chunks from the same response
     # can be assembled before trying to parse the HTTP JSON body.
     response_buffers = defaultdict(bytes)
+    filters = []
+    if args.port:
+        filters.append("port %d" % args.port)
+    if args.pid:
+        filters.append("pid %d" % args.pid)
     print("Tracing IPv4 TCP%s. Run: curl http://jsonplaceholder.typicode.com/todos/1" %
-          ((" port %d" % args.port) if args.port else ""), flush=True)
+          ((" " + ", ".join(filters)) if filters else ""), flush=True)
     print("%-8s %-6s %-16s %-22s %-22s %s" %
           ("TIME", "DIR", "COMM", "CLIENT", "SERVER", "BYTES"), flush=True)
 
