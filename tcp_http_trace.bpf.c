@@ -8,11 +8,13 @@
 #define DIR_OUT 1
 #define DIR_IN 2
 
+/* Temporary state saved at tcp_recvmsg entry and used at tcp_recvmsg return. */
 struct active_t {
     struct sock *sk;
     struct msghdr *msg;
 };
 
+/* One event sent from kernel eBPF to Python for each captured TCP operation. */
 struct event_t {
     u64 ts_ns;
     u32 pid;
@@ -28,10 +30,18 @@ struct event_t {
 };
 
 BPF_HASH(active_recv, u64, struct active_t);
+
+/* The event struct is too large for the eBPF stack, so keep one per CPU here. */
 BPF_PERCPU_ARRAY(event_heap, struct event_t, 1);
+
+/* Perf buffer used to send event_t records from the kernel to user space. */
 BPF_PERF_OUTPUT(events);
 
-/* Read IPv4 socket addresses/ports into the event and apply the port filter. */
+/* Read IPv4 socket addresses/ports into the event and apply the port filter.
+ *
+ * struct sock is owned by the kernel. eBPF cannot dereference it freely, so the
+ * code uses bpf_probe_read_kernel() to safely copy each field.
+ */
 static int read_sock_tuple(struct sock *sk, struct event_t *event)
 {
     u16 family = 0;
@@ -56,7 +66,12 @@ static int read_sock_tuple(struct sock *sk, struct event_t *event)
     return 1;
 }
 
-/* Return the user-space buffer backing the msghdr for supported iov_iter types. */
+/* Return the user-space buffer backing the msghdr for supported iov_iter types.
+ *
+ * tcp_sendmsg/tcp_recvmsg receive data through struct msghdr. The payload bytes
+ * are behind msg_iter, whose layout differs by kernel version. Python patches
+ * __ITER_TYPE_FIELD__ and __ITER_UBUF_CASE__ before BCC compiles this file.
+ */
 static void *iov_base_from_msg(struct msghdr *msg, size_t copied)
 {
     void *base = 0;
@@ -85,7 +100,12 @@ __ITER_UBUF_CASE__
     return 0;
 }
 
-/* Build and submit one perf event containing socket metadata and payload bytes. */
+/* Build and submit one perf event containing socket metadata and payload bytes.
+ *
+ * This is shared by send and receive probes. The eBPF side only captures a
+ * bounded payload chunk; HTTP parsing is left to Python where it is easier and
+ * not constrained by the eBPF verifier.
+ */
 static int submit_event(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg,
     int copied, u8 direction)
 {
@@ -124,13 +144,21 @@ static int submit_event(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
     return 0;
 }
 
-/* Capture outgoing TCP payload from tcp_sendmsg. */
+/* Capture outgoing TCP payload from tcp_sendmsg.
+ *
+ * This probe fires when a process writes bytes to a TCP socket. For the exercise
+ * curl test, this is where the HTTP GET request is observed.
+ */
 int trace_tcp_sendmsg(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg, size_t size)
 {
     return submit_event(ctx, sk, msg, (int)size, DIR_OUT);
 }
 
-/* Store tcp_recvmsg arguments so the return probe can inspect copied bytes. */
+/* Store tcp_recvmsg arguments so the return probe can inspect copied bytes.
+ *
+ * At function entry we have the socket and destination buffer, but not the final
+ * byte count. Store the pointers in a BPF hash keyed by pid/tid.
+ */
 int trace_tcp_recvmsg_entry(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg)
 {
     u64 pid_tgid = bpf_get_current_pid_tgid();
@@ -141,7 +169,11 @@ int trace_tcp_recvmsg_entry(struct pt_regs *ctx, struct sock *sk, struct msghdr 
     return 0;
 }
 
-/* Capture incoming TCP payload after tcp_recvmsg has copied it to user space. */
+/* Capture incoming TCP payload after tcp_recvmsg has copied it to user space.
+ *
+ * At return, PT_REGS_RC(ctx) is the number of bytes copied into the user buffer.
+ * We look up the saved entry arguments, read that buffer, then delete the state.
+ */
 int trace_tcp_recvmsg_return(struct pt_regs *ctx)
 {
     u64 pid_tgid = bpf_get_current_pid_tgid();
