@@ -17,18 +17,18 @@ struct active_t {
 
 /* One event sent from kernel eBPF to Python for each captured TCP operation. */
 struct event_t {
-    u64 ts_ns;
-    u32 pid;
-    u32 saddr;
-    u32 daddr;
-    u16 lport;
-    u16 dport;
-    u8 direction;
-    u32 offset;
-    u32 data_len;
-    u32 copied;
-    char task[TASK_COMM_LEN];
-    char data[MAX_DATA];
+    u64 ts_ns;                 /* Kernel timestamp in nanoseconds. */
+    u32 pid;                   /* Userspace process ID that triggered the TCP call. */
+    u32 saddr;                 /* Local/source IPv4 address from the socket tuple. */
+    u32 daddr;                 /* Remote/destination IPv4 address from the socket tuple. */
+    u16 lport;                 /* Local/source TCP port in host byte order. */
+    u16 dport;                 /* Remote/destination TCP port in host byte order. */
+    u8 direction;              /* DIR_OUT for send, DIR_IN for receive. */
+    u32 offset;                /* Offset of this chunk inside the original TCP call. */
+    u32 data_len;              /* Number of valid payload bytes in data[]. */
+    u32 copied;                /* Total bytes handled by the original TCP call. */
+    char task[TASK_COMM_LEN];  /* Process command name. */
+    char data[MAX_DATA];       /* Captured payload chunk. */
 };
 
 BPF_HASH(active_recv, u64, struct active_t);
