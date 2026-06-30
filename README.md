@@ -39,6 +39,6 @@ sudo python3 tcp_http_trace.py --port 0
 - IPv4 only.
 - Plain HTTP only; HTTPS payload is encrypted before TCP, so kprobes at this
   layer cannot parse JSON from TLS traffic.
-- Captures up to 4096 bytes per TCP send/receive call. Larger HTTP responses
-  are assembled from multiple receive events when the application reads them in
-  chunks.
+- Captures up to 4096 bytes per event and up to 16 chunks per TCP send/receive
+  call, so one large call can capture up to 64KB. Larger HTTP responses are also
+  assembled from multiple receive calls in user space.

@@ -5,6 +5,7 @@
 #include <bcc/proto.h>
 
 #define MAX_DATA __MAX_DATA__
+#define MAX_CHUNKS __MAX_CHUNKS__
 #define DIR_OUT 1
 #define DIR_IN 2
 
@@ -23,6 +24,7 @@ struct event_t {
     u16 lport;
     u16 dport;
     u8 direction;
+    u32 offset;
     u32 data_len;
     u32 copied;
     char task[TASK_COMM_LEN];
@@ -100,11 +102,13 @@ __ITER_UBUF_CASE__
     return 0;
 }
 
-/* Build and submit one perf event containing socket metadata and payload bytes.
+/* Build and submit perf events containing socket metadata and payload bytes.
  *
- * This is shared by send and receive probes. The eBPF side only captures a
- * bounded payload chunk; HTTP parsing is left to Python where it is easier and
- * not constrained by the eBPF verifier.
+ * This is shared by send and receive probes. A single tcp_sendmsg/tcp_recvmsg
+ * can be larger than MAX_DATA, so this function emits several bounded chunks.
+ * The loop must have a fixed MAX_CHUNKS limit so the eBPF verifier can prove it
+ * will terminate. HTTP parsing is left to Python where it is easier and not
+ * constrained by the verifier.
  */
 static int submit_event(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg,
     int copied, u8 direction)
@@ -133,14 +137,32 @@ static int submit_event(struct pt_regs *ctx, struct sock *sk, struct msghdr *msg
         return 0;
     }
 
-    event->ts_ns = bpf_ktime_get_ns();
-    event->pid = bpf_get_current_pid_tgid() >> 32;
-    event->direction = direction;
-    event->copied = copied;
-    event->data_len = read_len;
-    bpf_get_current_comm(&event->task, sizeof(event->task));
-    bpf_probe_read_user(event->data, read_len, base);
-    events.perf_submit(ctx, event, sizeof(*event));
+    u32 total_len = copied;
+    u32 offset = 0;
+
+    for (int i = 0; i < MAX_CHUNKS; i++) {
+        if (offset >= total_len) {
+            break;
+        }
+
+        read_len = total_len - offset;
+        if (read_len > MAX_DATA) {
+            read_len = MAX_DATA;
+        }
+
+        event->ts_ns = bpf_ktime_get_ns();
+        event->pid = bpf_get_current_pid_tgid() >> 32;
+        event->direction = direction;
+        event->offset = offset;
+        event->copied = copied;
+        event->data_len = read_len;
+        bpf_get_current_comm(&event->task, sizeof(event->task));
+        bpf_probe_read_user(event->data, read_len, (char *)base + offset);
+        events.perf_submit(ctx, event, sizeof(*event));
+
+        offset += read_len;
+    }
+
     return 0;
 }
 

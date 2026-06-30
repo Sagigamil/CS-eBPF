@@ -27,6 +27,7 @@ from bcc import BPF
 
 
 MAX_DATA = 4096
+MAX_CHUNKS = 16
 BPF_SOURCE_PATH = Path(__file__).with_name("tcp_http_trace.bpf.c")
 
 
@@ -46,6 +47,7 @@ class Event(ct.Structure):
         ("lport", ct.c_ushort),
         ("dport", ct.c_ushort),
         ("direction", ct.c_ubyte),
+        ("offset", ct.c_uint),
         ("data_len", ct.c_uint),
         ("copied", ct.c_uint),
         ("task", ct.c_char * 16),
@@ -119,12 +121,13 @@ def build_bpf_text(port):
     """Load the eBPF C source and patch kernel/version-specific placeholders.
 
     BCC compiles C at runtime. Before compilation, Python replaces a few tokens:
-    MAX_DATA, the right iov_iter field name for this kernel, optional ITER_UBUF
-    support, and the selected TCP port filter.
+    MAX_DATA/MAX_CHUNKS, the right iov_iter field name for this kernel, optional
+    ITER_UBUF support, and the selected TCP port filter.
     """
 
     text = BPF_SOURCE_PATH.read_text()
     text = text.replace("__MAX_DATA__", str(MAX_DATA))
+    text = text.replace("__MAX_CHUNKS__", str(MAX_CHUNKS))
 
     # Linux renamed this field across kernel versions. BCC can inspect the
     # running kernel's struct layout, so the same script works on both names.
@@ -214,8 +217,9 @@ def main():
         server = "%s:%d" % (ip(event.daddr), event.dport)
         comm = event.task.decode("utf-8", "replace").rstrip("\x00")
 
-        print("%-8s %-6s %-16s %-22s %-22s %d/%d" %
-              (strftime("%H:%M:%S"), direction, comm, client, server, event.data_len, event.copied),
+        print("%-8s %-6s %-16s %-22s %-22s %d-%d/%d" %
+              (strftime("%H:%M:%S"), direction, comm, client, server,
+               event.offset, event.offset + event.data_len, event.copied),
               flush=True)
 
         if args.show_payload and payload:
