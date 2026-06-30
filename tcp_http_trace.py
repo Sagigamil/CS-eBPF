@@ -235,9 +235,14 @@ def main():
                 print("HTTP JSON response from %s to %s:" % (server, client), flush=True)
                 print(extracted, flush=True)
 
+    def handle_lost_events(cpu, count):
+        """Report perf-buffer drops when user space cannot keep up."""
+
+        print("Lost %d events on CPU %d" % (count, cpu), flush=True)
+
     # Open the channel from kernel eBPF to Python. The map name "events" matches
     # BPF_PERF_OUTPUT(events) in the C file.
-    bpf["events"].open_perf_buffer(handle_event)
+    bpf["events"].open_perf_buffer(handle_event, lost_cb=handle_lost_events, page_cnt=256)
     try:
         # Block forever, waking up whenever the kernel sends events.
         while True:
