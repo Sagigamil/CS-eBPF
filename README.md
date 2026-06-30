@@ -166,6 +166,19 @@ sudo python3 tcp_http_trace.py --port 0
 sudo python3 tcp_http_trace.py --pid <pid>
 ```
 
+## Large Payload Test
+
+The repository includes a local integration test that creates a large HTTP
+request and a large HTTP response to verify the chunking logic:
+
+```bash
+sudo python3 test_large_payload.py
+```
+
+The test starts a local server, runs the tracer on that server port, sends a
+50KB request body, receives a 50KB JSON response body, and checks the trace for
+multiple chunk ranges such as `4096-8192/...` and `49152-.../...`.
+
 ## Current Scope
 
 - IPv4 only.
